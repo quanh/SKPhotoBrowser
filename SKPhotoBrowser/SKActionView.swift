@@ -141,12 +141,55 @@ class SKVideoControlView: UIView {
 
 class SKActionView: UIView {
     internal weak var browser: SKPhotoBrowser?
-    internal var closeButton: SKCloseButton!
-    internal var deleteButton: SKDeleteButton!
-    internal var downloadButton: SKDownloadButton!
-    internal var playButton: UIButton!
-    internal var videoControlView: SKVideoControlView!
-    private var topButtonStackView: UIStackView!
+    internal lazy var closeButton: SKCloseButton = {
+        let button = SKCloseButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        button.addTarget(self, action: #selector(closeButtonPressed(_:)), for: .touchUpInside)
+        button.isHidden = !SKPhotoBrowserOptions.displayCloseButton
+        return button
+    }()
+    internal lazy var deleteButton: SKDeleteButton = {
+        let button = SKDeleteButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        button.addTarget(self, action: #selector(deleteButtonPressed(_:)), for: .touchUpInside)
+        button.isHidden = true
+        return button
+    }()
+    internal lazy var downloadButton: SKDownloadButton = {
+        let button = SKDownloadButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        button.addTarget(self, action: #selector(downloadButtonPressed(_:)), for: .touchUpInside)
+        button.isHidden = true
+        return button
+    }()
+    internal lazy var playButton: UIButton = {
+        let button = UIButton(type: .custom)
+        button.tintColor = .white
+        button.imageView?.contentMode = .scaleAspectFill
+        if #available(iOS 17.0, *) {
+            button.imageView?.preferredImageDynamicRange = .high
+        }
+        if #available(iOS 13.0, *) {
+            button.setImage(UIImage(systemName: "play.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 48)), for: .normal)
+        }
+        button.isHidden = true
+        button.addTarget(self, action: #selector(playButtonPressed(_:)), for: .touchUpInside)
+        return button
+    }()
+    internal lazy var videoControlView: SKVideoControlView = {
+        let view = SKVideoControlView(frame: .zero)
+        view.isHidden = true
+        return view
+    }()
+    private lazy var topButtonStackView: UIStackView = {
+        topButtonSpacerView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        topButtonSpacerView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let stackView = UIStackView(arrangedSubviews: [topButtonSpacerView])
+        stackView.axis = .horizontal
+        stackView.alignment = .center
+        stackView.distribution = .fill
+        stackView.spacing = SKButtonOptions.buttonPadding
+        addSubview(stackView)
+        return stackView
+    }()
     private let topButtonSpacerView = UIView()
     fileprivate var actionType: SKPhotoBrowserActionType = .none
     
@@ -281,26 +324,11 @@ class SKActionView: UIView {
 
 extension SKActionView {
     func configureTopButtonStackView() {
-        if topButtonStackView != nil {
-            return
-        }
-
-        topButtonSpacerView.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        topButtonSpacerView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        topButtonStackView = UIStackView(arrangedSubviews: [topButtonSpacerView])
-        topButtonStackView.axis = .horizontal
-        topButtonStackView.alignment = .center
-        topButtonStackView.distribution = .fill
-        topButtonStackView.spacing = SKButtonOptions.buttonPadding
-        addSubview(topButtonStackView)
+        _ = topButtonStackView
     }
 
     func configureCloseButton(image: UIImage? = nil, size: CGSize? = nil) {
-        if closeButton == nil {
-            closeButton = SKCloseButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
-            closeButton.addTarget(self, action: #selector(closeButtonPressed(_:)), for: .touchUpInside)
-            closeButton.isHidden = !SKPhotoBrowserOptions.displayCloseButton
+        if closeButton.superview == nil {
             insertArrangedActionButton(closeButton, at: 0)
         }
 
@@ -314,10 +342,7 @@ extension SKActionView {
     }
     
     func configureDeleteButton(image: UIImage? = nil, size: CGSize? = nil) {
-        if deleteButton == nil {
-            deleteButton = SKDeleteButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
-            deleteButton.addTarget(self, action: #selector(deleteButtonPressed(_:)), for: .touchUpInside)
-            deleteButton.isHidden = true
+        if deleteButton.superview == nil {
             topButtonStackView.addArrangedSubview(deleteButton)
         }
         
@@ -331,10 +356,7 @@ extension SKActionView {
     }
 
     func configureDownloadButton(image: UIImage? = nil, size: CGSize? = nil) {
-        if downloadButton == nil {
-            downloadButton = SKDownloadButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
-            downloadButton.addTarget(self, action: #selector(downloadButtonPressed(_:)), for: .touchUpInside)
-            downloadButton.isHidden = true
+        if downloadButton.superview == nil {
             topButtonStackView.addArrangedSubview(downloadButton)
         }
 
@@ -348,24 +370,11 @@ extension SKActionView {
     }
 
     func configureMediaControls() {
-        if playButton == nil {
-            playButton = UIButton(type: .custom)
-            playButton.tintColor = .white
-            playButton.imageView?.contentMode = .scaleAspectFill
-            if #available(iOS 17.0, *) {
-                playButton.imageView?.preferredImageDynamicRange = .high
-            }
-            if #available(iOS 13.0, *) {
-                playButton.setImage(UIImage(systemName: "play.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 48)), for: .normal)
-            }
-            playButton.isHidden = true
-            playButton.addTarget(self, action: #selector(playButtonPressed(_:)), for: .touchUpInside)
+        if playButton.superview == nil {
             addSubview(playButton)
         }
 
-        if videoControlView == nil {
-            videoControlView = SKVideoControlView(frame: .zero)
-            videoControlView.isHidden = true
+        if videoControlView.superview == nil {
             addSubview(videoControlView)
         }
 
@@ -373,8 +382,8 @@ extension SKActionView {
     }
 
     func layoutActionButtons() {
-        topButtonStackView?.spacing = SKButtonOptions.buttonPadding
-        topButtonStackView?.frame = CGRect(
+        topButtonStackView.spacing = SKButtonOptions.buttonPadding
+        topButtonStackView.frame = CGRect(
             x: SKButtonOptions.leftPadding,
             y: topOffset,
             width: max(0, bounds.width - SKButtonOptions.leftPadding * 2),
@@ -382,16 +391,15 @@ extension SKActionView {
     }
 
     func layoutMediaControls() {
-        playButton?.frame = CGRect(
+        playButton.frame = CGRect(
             x: bounds.midX - 28,
             y: bounds.midY - 28,
             width: 64,
             height: 64)
 
         let controlWidth = min(bounds.width - 32, 343)
-        let toolbarHeight = browser?.toolbarType == SKPhotoBrowserToolBarType.none ? 0 : (browser?.toolbar.frame.height ?? 0)
         let bottomInset = UIApplication.shared.sk_safeAreaInset.bottom
-        videoControlView?.frame = CGRect(
+        videoControlView.frame = CGRect(
             x: floor((bounds.width - controlWidth) / 2),
             y: bounds.height - bottomInset - 40,
             width: controlWidth,
@@ -403,9 +411,8 @@ extension SKActionView {
         topButtonStackView.insertArrangedSubview(button, at: index)
     }
 
-    func actionButtonContains(_ point: CGPoint, button: SKButton?) -> Bool {
-        guard let button = button,
-              !button.isHidden,
+    func actionButtonContains(_ point: CGPoint, button: SKButton) -> Bool {
+        guard !button.isHidden,
               button.alpha > 0.01,
               topButtonStackView.alpha > 0.01 else {
             return false
