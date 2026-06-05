@@ -245,11 +245,26 @@ class SKDefaultImageCache: SKImageCacheable, SKDataCacheable, SKRequestResponseC
     }
 
     private func cacheFileName(for key: String, fallbackExtension: String) -> String {
-        let component = lastPathComponent(for: key)
-        if !component.isEmpty {
-            return component
+        let fileExtension = pathExtension(for: key, fallbackExtension: fallbackExtension)
+        return "\(stableCacheIdentifier(for: key)).\(fileExtension)"
+    }
+
+    private func pathExtension(for key: String, fallbackExtension: String) -> String {
+        if let url = URL(string: key), !url.pathExtension.isEmpty {
+            return safeFileName(url.pathExtension)
         }
-        return "skphoto-cache.\(fallbackExtension)"
+        let fileExtension = URL(fileURLWithPath: key).pathExtension
+        if !fileExtension.isEmpty {
+            return safeFileName(fileExtension)
+        }
+        return fallbackExtension
+    }
+
+    private func stableCacheIdentifier(for key: String) -> String {
+        let hash = key.utf8.reduce(UInt64(14695981039346656037)) { partialResult, byte in
+            return (partialResult ^ UInt64(byte)) &* 1099511628211
+        }
+        return String(hash, radix: 16)
     }
 
     private func removeContents(of directory: URL) {
@@ -265,17 +280,6 @@ class SKDefaultImageCache: SKImageCacheable, SKDataCacheable, SKRequestResponseC
 
     private func removeCachedFile(at url: URL) {
         try? fileManager.removeItem(at: url)
-    }
-
-    private func lastPathComponent(for key: String) -> String {
-        if let url = URL(string: key), !url.lastPathComponent.isEmpty, url.lastPathComponent != "/" {
-            return safeFileName(url.lastPathComponent)
-        }
-        let component = URL(fileURLWithPath: key).lastPathComponent
-        if !component.isEmpty, component != "/" {
-            return safeFileName(component)
-        }
-        return ""
     }
 
     private func safeFileName(_ filename: String) -> String {

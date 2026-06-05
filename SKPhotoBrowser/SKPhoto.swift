@@ -62,8 +62,10 @@ open class SKPhoto: NSObject, SKPhotoProtocol, SKPhotoMediaProtocol {
     @available(iOS 9.1, *)
     open var livePhoto: PHLivePhoto?
     open var progressChanged: ((SKPhotoProtocol) -> Void)?
+    private let stateQueue = DispatchQueue(label: "com.skphotobrowser.photo.state")
     private var downloadKinds: [Int: DownloadKind] = [:]
     private var livePhotoResourceData: [DownloadKind: Data] = [:]
+    private var livePhotoResourceFileURLs: [DownloadKind: URL] = [:]
     private var livePhotoProgress: [DownloadKind: Double] = [:]
 
     override init() {
@@ -152,7 +154,7 @@ open class SKPhoto: NSObject, SKPhotoProtocol, SKPhotoMediaProtocol {
         var task: URLSessionTask?
         task = session.downloadTask(with: URL)
         if let task = task {
-            downloadKinds[task.taskIdentifier] = .image
+            setDownloadKind(.image, for: task.taskIdentifier)
         }
         /*
             task = session.dataTask(with: URL, completionHandler: { [weak self] (data, response, error) in
@@ -303,7 +305,7 @@ private extension SKPhoto {
     func startDownload(_ url: URL, kind: DownloadKind, session: URLSession? = nil) {
         let downloadSession = session ?? makeDownloadSession()
         let task = downloadSession.downloadTask(with: url)
-        downloadKinds[task.taskIdentifier] = kind
+        setDownloadKind(kind, for: task.taskIdentifier)
         task.resume()
     }
 
@@ -410,8 +412,7 @@ private extension SKPhoto {
 
         progress = 0
         progressChanged?(self)
-        livePhotoResourceData.removeAll()
-        livePhotoProgress = [.livePhotoImage: 0, .livePhotoVideo: 0]
+        resetLivePhotoDownloadState()
         let session = makeDownloadSession()
         startDownload(imageURL, kind: .livePhotoImage, session: session)
         startDownload(videoURL, kind: .livePhotoVideo, session: session)
@@ -752,10 +753,22 @@ private extension SKPhoto {
 
     func writeCachedData(_ data: Data, cacheKey: String, fileExtension: String?) -> URL {
         let ext = (fileExtension?.isEmpty == false ? fileExtension! : "tmp")
-        let filename = "\(abs(cacheKey.hashValue)).\(ext)"
+        let filename = "\(stableCacheIdentifier(for: cacheKey)).\(ext)"
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(filename)
         try? data.write(to: url, options: .atomic)
         return url
+    }
+
+    func copyDownloadedFile(from location: URL, cacheKey: String, fileExtension: String?) -> URL? {
+        let ext = (fileExtension?.isEmpty == false ? fileExtension! : "tmp")
+        let filename = "\(stableCacheIdentifier(for: cacheKey))-\(UUID().uuidString).\(ext)"
+        let destinationURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(filename)
+        do {
+            try FileManager.default.copyItem(at: location, to: destinationURL)
+            return destinationURL
+        } catch {
+            return nil
+        }
     }
 
     func urlFromString(_ string: String?) -> URL? {
@@ -764,6 +777,66 @@ private extension SKPhoto {
             return url
         }
         return URL(fileURLWithPath: string)
+    }
+
+    func stableCacheIdentifier(for key: String) -> String {
+        let hash = key.utf8.reduce(UInt64(14695981039346656037)) { partialResult, byte in
+            return (partialResult ^ UInt64(byte)) &* 1099511628211
+        }
+        return String(hash, radix: 16)
+    }
+
+    func setDownloadKind(_ kind: DownloadKind, for taskIdentifier: Int) {
+        stateQueue.sync {
+            downloadKinds[taskIdentifier] = kind
+        }
+    }
+
+    func downloadKind(for taskIdentifier: Int) -> DownloadKind? {
+        return stateQueue.sync {
+            downloadKinds[taskIdentifier]
+        }
+    }
+
+    func removeDownloadKind(for taskIdentifier: Int) -> DownloadKind? {
+        return stateQueue.sync {
+            let kind = downloadKinds[taskIdentifier]
+            downloadKinds[taskIdentifier] = nil
+            return kind
+        }
+    }
+
+    func resetLivePhotoDownloadState() {
+        stateQueue.sync {
+            livePhotoResourceData.removeAll()
+            livePhotoResourceFileURLs.removeAll()
+            livePhotoProgress = [.livePhotoImage: 0, .livePhotoVideo: 0]
+        }
+    }
+
+    func updateLivePhotoProgress(kind: DownloadKind, progress taskProgress: Double) -> Double {
+        return stateQueue.sync {
+            livePhotoProgress[kind] = taskProgress
+            let imageProgress = livePhotoProgress[.livePhotoImage] ?? 0
+            let videoProgress = livePhotoProgress[.livePhotoVideo] ?? 0
+            return (imageProgress + videoProgress) / 2
+        }
+    }
+
+    func downloadedLivePhotoFileURLs(location: URL, kind: DownloadKind, cacheKey: String, fileExtension: String?) -> (URL, URL)? {
+        return stateQueue.sync {
+            guard let fileURL = copyDownloadedFile(from: location, cacheKey: cacheKey, fileExtension: fileExtension) else {
+                return nil
+            }
+            livePhotoResourceFileURLs[kind] = fileURL
+            guard let imageURL = livePhotoResourceFileURLs[.livePhotoImage],
+                  let videoURL = livePhotoResourceFileURLs[.livePhotoVideo] else {
+                return nil
+            }
+            livePhotoResourceFileURLs.removeAll()
+            livePhotoResourceData.removeAll()
+            return (imageURL, videoURL)
+        }
     }
 }
 
@@ -774,15 +847,12 @@ extension SKPhoto: URLSessionDelegate, URLSessionDownloadDelegate {
             return
         }
         let taskProgress = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
-        switch downloadKinds[downloadTask.taskIdentifier] ?? .image {
+        switch downloadKind(for: downloadTask.taskIdentifier) ?? .image {
         case .cover:
             return
         case .livePhotoImage, .livePhotoVideo:
-            if let kind = downloadKinds[downloadTask.taskIdentifier] {
-                livePhotoProgress[kind] = taskProgress
-                let imageProgress = livePhotoProgress[.livePhotoImage] ?? 0
-                let videoProgress = livePhotoProgress[.livePhotoVideo] ?? 0
-                progress = (imageProgress + videoProgress) / 2
+            if let kind = downloadKind(for: downloadTask.taskIdentifier) {
+                progress = updateLivePhotoProgress(kind: kind, progress: taskProgress)
             }
         case .image, .video:
             progress = taskProgress
@@ -791,9 +861,26 @@ extension SKPhoto: URLSessionDelegate, URLSessionDownloadDelegate {
     }
     
     public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL){
-        let kind = downloadKinds[downloadTask.taskIdentifier] ?? .image
-        downloadKinds[downloadTask.taskIdentifier] = nil
+        let kind = removeDownloadKind(for: downloadTask.taskIdentifier) ?? .image
 
+        switch kind {
+        case .cover:
+            guard let data = downloadedData(from: location, session: session, kind: kind) else { return }
+            handleDownloadedCover(data, downloadTask: downloadTask)
+            session.finishTasksAndInvalidate()
+        case .video:
+            handleDownloadedVideo(location: location, downloadTask: downloadTask)
+            session.finishTasksAndInvalidate()
+        case .livePhotoImage, .livePhotoVideo:
+            handleDownloadedLivePhotoResource(location: location, kind: kind, downloadTask: downloadTask, session: session)
+        case .image:
+            guard let data = downloadedData(from: location, session: session, kind: kind) else { return }
+            handleDownloadedImage(data, downloadTask: downloadTask)
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    private func downloadedData(from location: URL, session: URLSession, kind: DownloadKind) -> Data? {
         guard let data = try? Data(contentsOf: location) else {
             session.finishTasksAndInvalidate()
             if kind != .cover {
@@ -801,22 +888,9 @@ extension SKPhoto: URLSessionDelegate, URLSessionDownloadDelegate {
                     self.loadUnderlyingImageComplete()
                 }
             }
-            return
+            return nil
         }
-
-        switch kind {
-        case .cover:
-            handleDownloadedCover(data, downloadTask: downloadTask)
-            session.finishTasksAndInvalidate()
-        case .video:
-            handleDownloadedVideo(data, downloadTask: downloadTask)
-            session.finishTasksAndInvalidate()
-        case .livePhotoImage, .livePhotoVideo:
-            handleDownloadedLivePhotoResource(data, kind: kind, session: session)
-        case .image:
-            handleDownloadedImage(data, downloadTask: downloadTask)
-            session.finishTasksAndInvalidate()
-        }
+        return data
     }
 
     private func handleDownloadedCover(_ data: Data, downloadTask: URLSessionDownloadTask) {
@@ -832,36 +906,46 @@ extension SKPhoto: URLSessionDelegate, URLSessionDownloadDelegate {
         }
     }
 
-    private func handleDownloadedVideo(_ data: Data, downloadTask: URLSessionDownloadTask) {
+    private func handleDownloadedVideo(location: URL, downloadTask: URLSessionDownloadTask) {
         let sourceURL = downloadTask.originalRequest?.url
         let key = sourceURL?.absoluteString ?? photoURL ?? ""
-        if shouldCachePhotoURLImage {
-            SKCache.sharedCache.setData(data, forKey: key)
+        guard let downloadedFileURL = copyDownloadedFile(from: location, cacheKey: key, fileExtension: sourceURL?.pathExtension) else {
+            DispatchQueue.main.async {
+                self.loadUnderlyingImageComplete()
+            }
+            return
         }
-        videoURL = writeCachedData(data, cacheKey: key, fileExtension: sourceURL?.pathExtension)
+        if shouldCachePhotoURLImage {
+            if let data = try? Data(contentsOf: downloadedFileURL) {
+                SKCache.sharedCache.setData(data, forKey: key)
+            }
+        }
+        videoURL = downloadedFileURL
         DispatchQueue.main.async {
             self.loadUnderlyingImageComplete()
         }
     }
 
-    private func handleDownloadedLivePhotoResource(_ data: Data, kind: DownloadKind, session: URLSession) {
-        livePhotoResourceData[kind] = data
+    private func handleDownloadedLivePhotoResource(location: URL, kind: DownloadKind, downloadTask: URLSessionDownloadTask, session: URLSession) {
+        let key = downloadTask.originalRequest?.url?.absoluteString ?? UUID().uuidString
+        let fileExtension = downloadTask.originalRequest?.url?.pathExtension
         guard let imageURL = livePhotoImageURL,
               let videoURL = livePhotoVideoURL,
-              let imageData = livePhotoResourceData[.livePhotoImage],
-              let videoData = livePhotoResourceData[.livePhotoVideo],
+              let downloadedURLs = downloadedLivePhotoFileURLs(location: location, kind: kind, cacheKey: key, fileExtension: fileExtension),
               #available(iOS 9.1, *) else {
             return
         }
 
         if shouldCachePhotoURLImage {
-            SKCache.sharedCache.setData(imageData, forKey: imageURL.absoluteString)
-            SKCache.sharedCache.setData(videoData, forKey: videoURL.absoluteString)
+            if let imageData = try? Data(contentsOf: downloadedURLs.0) {
+                SKCache.sharedCache.setData(imageData, forKey: imageURL.absoluteString)
+            }
+            if let videoData = try? Data(contentsOf: downloadedURLs.1) {
+                SKCache.sharedCache.setData(videoData, forKey: videoURL.absoluteString)
+            }
         }
-        let cachedImageURL = writeCachedData(imageData, cacheKey: imageURL.absoluteString, fileExtension: imageURL.pathExtension)
-        let cachedVideoURL = writeCachedData(videoData, cacheKey: videoURL.absoluteString, fileExtension: videoURL.pathExtension)
         session.finishTasksAndInvalidate()
-        requestLivePhoto(imageURL: cachedImageURL, videoURL: cachedVideoURL)
+        requestLivePhoto(imageURL: downloadedURLs.0, videoURL: downloadedURLs.1)
     }
 
     private func handleDownloadedImage(_ data: Data, downloadTask: URLSessionDownloadTask) {
