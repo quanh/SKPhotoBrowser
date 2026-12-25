@@ -154,87 +154,75 @@ open class SKZoomingScrollView: UIScrollView {
         
         super.layoutSubviews()
         
-        let boundsSize = bounds.size
-        var frameToCenter = imageView.frame
-        
-        // horizon
-        if frameToCenter.size.width < boundsSize.width {
-            frameToCenter.origin.x = floor((boundsSize.width - frameToCenter.size.width) / 2)
-        } else {
-            frameToCenter.origin.x = 0
-        }
-        // vertical
-        if frameToCenter.size.height < boundsSize.height {
-            frameToCenter.origin.y = floor((boundsSize.height - frameToCenter.size.height) / 2)
-        } else {
-            frameToCenter.origin.y = 0
-        }
-        frameToCenter.origin.y += hiddenToolbarVerticalOffset()
-        
-        // Center
-        if !imageView.frame.equalTo(frameToCenter) {
-            imageView.frame = frameToCenter
-        }
-        
+        centerImageView()
         playerLayer?.frame = imageView.bounds
         livePhotoView?.frame = imageView.bounds
     }
-    
-    open func setMaxMinZoomScalesForCurrentBounds() {
-        maximumZoomScale = 1
-        minimumZoomScale = 1
-        zoomScale = 1
-        
-        guard let imageView = imageView else {
-            return
+
+    private func centerImageView() {
+        // UIScrollView owns the zoom transform. Assigning frame while it is
+        // non-identity makes UIKit derive new bounds from the transformed size.
+        let size = imageView.bounds.size
+        let width = size.width * zoomScale
+        let height = size.height * zoomScale
+        guard width.isFinite, height.isFinite, width > 0, height > 0,
+              isUsableSize(bounds.size) else { return }
+
+        let center = CGPoint(
+            x: max(0, floor((bounds.width - width) / 2)) + width / 2,
+            y: max(0, floor((bounds.height - height) / 2)) + height / 2 + hiddenToolbarVerticalOffset()
+        )
+        if imageView.center != center {
+            imageView.center = center
         }
-        
-        let boundsSize = bounds.size
-        let imageSize = imageView.frame.size
-        
-        let xScale = boundsSize.width / imageSize.width
-        let yScale = boundsSize.height / imageSize.height
-        var minScale: CGFloat = min(xScale.isNormal ? xScale : 1.0, yScale.isNormal ? yScale : 1.0)
-        var maxScale: CGFloat = 1.0
-        
+    }
+
+    private func isUsableSize(_ size: CGSize) -> Bool {
+        return size.width.isFinite && size.width > 0 && size.height.isFinite && size.height > 0
+    }
+
+    private func resetZoom() {
+        minimumZoomScale = 1
+        maximumZoomScale = 1
+        zoomScale = 1
+    }
+
+    private func configureImageSize(_ size: CGSize) {
+        guard isUsableSize(size) else { return }
+        resetZoom()
+        imageView.bounds = CGRect(origin: .zero, size: size)
+        imageView.center = CGPoint(x: size.width / 2, y: size.height / 2)
+        contentSize = size
+        setMaxMinZoomScalesForCurrentBounds()
+    }
+
+    open func setMaxMinZoomScalesForCurrentBounds() {
+        guard let imageSize = imageView?.bounds.size,
+              isUsableSize(imageSize), isUsableSize(bounds.size) else { return }
+
+        var minScale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+        let maxScale: CGFloat
         let scale = max(SKMesurement.screenScale, 2.0)
-        let deviceScreenWidth = SKMesurement.screenWidth * scale // width in pixels. scale needs to remove if to use the old algorithm
-        let deviceScreenHeight = SKMesurement.screenHeight * scale // height in pixels. scale needs to remove if to use the old algorithm
-        
-        if SKPhotoBrowserOptions.longPhotoWidthMatchScreen && imageView.frame.height >= imageView.frame.width {
+        let deviceScreenWidth = SKMesurement.screenWidth * scale
+        let deviceScreenHeight = SKMesurement.screenHeight * scale
+
+        if SKPhotoBrowserOptions.longPhotoWidthMatchScreen && imageSize.height >= imageSize.width {
             minScale = 1.0
             maxScale = 2.5
-        } else if imageView.frame.width < deviceScreenWidth {
-            // I think that we should to get coefficient between device screen width and image width and assign it to maxScale. I made two mode that we will get the same result for different device orientations.
-            if UIApplication.shared.statusBarOrientation.isPortrait {
-                maxScale = deviceScreenHeight / imageView.frame.width
-            } else {
-                maxScale = deviceScreenWidth / imageView.frame.width
-            }
-        } else if imageView.frame.width > deviceScreenWidth {
-            maxScale = 1.0
+        } else if imageSize.width < deviceScreenWidth {
+            let dimension = UIApplication.shared.statusBarOrientation.isPortrait ? deviceScreenHeight : deviceScreenWidth
+            maxScale = dimension / imageSize.width
         } else {
-            // here if imageView.frame.width == deviceScreenWidth
-            maxScale = 2.5
+            maxScale = imageSize.width > deviceScreenWidth ? 1.0 : 2.5
         }
-        
-        maximumZoomScale = maxScale
+
+        guard minScale.isFinite, minScale > 0, maxScale.isFinite, maxScale > 0 else { return }
+        maximumZoomScale = max(maxScale, minScale)
         minimumZoomScale = minScale
         zoomScale = minScale
-        
-        // on high resolution screens we have double the pixel density, so we will be seeing every pixel if we limit the
-        // maximum zoom scale to 0.5
-        // After changing this value, we still never use more
-         maxScale /= scale
-         if maxScale < minScale {
-             maxScale = minScale * 2
-         }
-
-        // reset position
-        imageView.frame.origin = CGPoint.zero
         setNeedsLayout()
     }
-    
+
     open func prepareForReuse() {
         pause()
         clearMediaViews()
@@ -248,35 +236,26 @@ open class SKZoomingScrollView: UIScrollView {
     }
     
     open func displayImage(_ image: UIImage) {
+        var size = image.size
+        guard isUsableSize(size) else { return }
+        if SKPhotoBrowserOptions.longPhotoWidthMatchScreen && size.height >= size.width {
+            let width = SKMesurement.screenWidth
+            size = CGSize(width: width, height: width / size.width * size.height)
+            guard isUsableSize(size) else { return }
+        }
+
         clearMediaViews()
-        // image
         imageView.image = image
         imageView.contentMode = .scaleAspectFit
         updatePlayButton(hidden: true)
         updateLivePhotoBadge(hidden: true)
-        
-        var imageViewFrame: CGRect = .zero
-        imageViewFrame.origin = .zero
-        // long photo
-        if SKPhotoBrowserOptions.longPhotoWidthMatchScreen && image.size.height >= image.size.width {
-            let imageHeight = SKMesurement.screenWidth / image.size.width * image.size.height
-            imageViewFrame.size = CGSize(width: SKMesurement.screenWidth, height: imageHeight)
-        } else {
-            imageViewFrame.size = image.size
-        }
-        imageView.frame = imageViewFrame
-        
-        contentSize = imageViewFrame.size
-        setMaxMinZoomScalesForCurrentBounds()
+        configureImageSize(size)
     }
-    
+
     // MARK: - image
     open func displayImage(complete flag: Bool) {
         clearMediaViews()
-        // reset scale
-        maximumZoomScale = 1
-        minimumZoomScale = 1
-        zoomScale = 1
+        resetZoom()
         
         if !flag {
             indicatorView.progress = 1
@@ -391,8 +370,7 @@ extension SKZoomingScrollView: UIScrollViewDelegate {
     }
     
     public func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        setNeedsLayout()
-        layoutIfNeeded()
+        centerImageView()
     }
 }
 
@@ -529,16 +507,14 @@ private extension SKZoomingScrollView {
 
     func configureMediaFrame() {
         var size = bounds.size
-        if let imageSize = photo?.underlyingImage?.size, imageSize != .zero {
+        if let imageSize = photo?.underlyingImage?.size, isUsableSize(imageSize) {
             size = imageSize
         }
-        if size == .zero {
+        if !isUsableSize(size) {
             size = CGSize(width: SKMesurement.screenWidth, height: SKMesurement.screenHeight)
         }
 
-        imageView.frame = CGRect(origin: .zero, size: size)
-        contentSize = size
-        setMaxMinZoomScalesForCurrentBounds()
+        configureImageSize(size)
     }
 
     func clearMediaViews() {

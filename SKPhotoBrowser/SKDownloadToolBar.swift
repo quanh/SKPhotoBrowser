@@ -6,6 +6,7 @@
 //  Copyright © 2026 suzuki_keishi. All rights reserved.
 //
 
+import UIKit
 
 class SKDownloadToolBar: SKToolbar {
     fileprivate weak var browser: SKPhotoBrowser?

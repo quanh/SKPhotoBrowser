@@ -19,9 +19,8 @@ class SKAnimator: NSObject, SKPhotoBrowserAnimatorDelegate {
     fileprivate var finalImageViewFrame: CGRect = .zero
     
     internal lazy var backgroundView: UIView = {
-        guard let window = UIApplication.shared.sk_Window else { fatalError() }
-        
-        let backgroundView = UIView(frame: window.frame)
+        // A browser can be released before it has a window (e.g. a cancelled presentation).
+        let backgroundView = UIView(frame: window?.frame ?? .zero)
         backgroundView.backgroundColor = SKPhotoBrowserOptions.backgroundColor
         backgroundView.alpha = 0.0
         return backgroundView
